@@ -1,0 +1,452 @@
+--=============================================================
+-- SAB RNG | AUTO REDEEM SNIPER  (v4)
+-- Delta Executor / Android
+--=============================================================
+
+local Players = game:GetService("Players")
+local UIS     = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local RS      = game:GetService("ReplicatedStorage")
+local TCS     = game:GetService("TextChatService")
+local LP      = Players.LocalPlayer
+
+local CONFIG = {
+	triggers     = { "use code :", "use code", "code is :", "code is", "code :", "code:", "code" },
+	pieces       = 3,
+	pieceTimeout = 3.5,
+	maxPieceLen  = 24,
+	creatorNames = { "jumpscare" },
+	requireTrigger = true,
+	uppercase    = false,
+}
+
+local capturing, buffer = false, {}
+local token, lastText, lastTime = 0, "", 0
+local cachedBox
+
+--=============================================================
+-- OUTILS
+--=============================================================
+local function norm(s)
+	return (s or ""):lower():gsub("é","e"):gsub("è","e"):gsub("à","a"):gsub("ç","c")
+end
+
+local function ownGui(inst)
+	local p = inst
+	while p do
+		if p.Name == "SAB_CODE" then return true end
+		p = p.Parent
+	end
+	return false
+end
+
+local function allGui(fn)
+	local pg = LP:FindFirstChild("PlayerGui")
+	if not pg then return end
+	for _, d in ipairs(pg:GetDescendants()) do
+		if not ownGui(d) then fn(d) end
+	end
+end
+
+local function findPanel()
+	local label
+	allGui(function(d)
+		if label then return end
+		if d:IsA("TextLabel") then
+			local t = norm(d.Text)
+			if t:find("redeem codes", 1, true) or t:find("codes from", 1, true)
+				or t:find("echangez les codes", 1, true) or t:find("codes de", 1, true) then
+				label = d
+			end
+		end
+	end)
+	if not label then return end
+	local p = label.Parent
+	for _ = 1, 6 do
+		if not p then return end
+		if p:FindFirstChildWhichIsA("TextBox", true) then return p end
+		p = p.Parent
+	end
+end
+
+local function findBox()
+	local panel = findPanel()
+	if panel then
+		local b = panel:FindFirstChildWhichIsA("TextBox", true)
+		if b then return b end
+	end
+	local b
+	allGui(function(d)
+		if b then return end
+		if d:IsA("TextBox") then
+			local ph = norm(d.PlaceholderText)
+			if ph:find("code here", 1, true) or ph:find("code", 1, true) then b = d end
+		end
+	end)
+	if b then return b end
+	allGui(function(d)
+		if not b and d:IsA("TextBox") then b = d end
+	end)
+	return b
+end
+
+-- bouton situé SOUS le champ (le X de fermeture est au-dessus)
+local function findSubmit()
+	local box = cachedBox
+	if not box or not box.Parent then box = findBox() end
+	if not box then return end
+	local panel = box.Parent
+	for _ = 1, 4 do
+		if not panel then break end
+		local best, bestY
+		for _, d in ipairs(panel:GetDescendants()) do
+			if d:IsA("GuiButton") and d.Visible and d.AbsoluteSize.Y > 0 then
+				local y = d.AbsolutePosition.Y
+				if y > box.AbsolutePosition.Y and (not bestY or y < bestY) then
+					best, bestY = d, y
+				end
+			end
+		end
+		if best then return best end
+		panel = panel.Parent
+	end
+	-- secours : par texte
+	local b
+	allGui(function(d)
+		if b or not d:IsA("GuiButton") then return end
+		local t = norm(d.Text)
+		if t:find("submit") or t:find("valider") or t:find("redeem") then b = d end
+	end)
+	return b
+end
+
+local function openPanel()
+	local btn
+	allGui(function(d)
+		if not btn and d:IsA("GuiButton") and norm(d.Text):find("codes") then btn = d end
+	end)
+	if btn then
+		pcall(function() firesignal(btn.Activated) end)
+		pcall(function() firesignal(btn.MouseButton1Click) end)
+		return true
+	end
+end
+
+local function click(b)
+	if not b then return end
+	pcall(function() firesignal(b.Activated) end)
+	pcall(function() firesignal(b.MouseButton1Click) end)
+	pcall(function() firesignal(b.MouseButton2Click) end)
+	for _, c in ipairs(b:GetDescendants()) do
+		if c:IsA("GuiButton") then
+			pcall(function() firesignal(c.Activated) end)
+			pcall(function() firesignal(c.MouseButton1Click) end)
+		end
+	end
+end
+
+--=============================================================
+-- SOUMISSION
+--=============================================================
+local statusLabel
+local function status(t)
+	if statusLabel then statusLabel.Text = t end
+	print("[SNIPER] " .. t)
+end
+
+local function submit(code)
+	local box = cachedBox
+	if not box or not box.Parent then
+		box = findBox()
+		if not box then
+			openPanel()
+			task.wait(0.5)
+			box = findBox()
+		end
+	end
+	if not box then
+		status("Champ introuvable")
+		return
+	end
+	cachedBox = box
+
+	box.Text = code
+	task.wait(0.06)
+	if box.Text ~= code then box.Text = code end
+	pcall(function() firesignal(box.FocusLost, true) end)
+	task.wait(0.06)
+
+	local btn = findSubmit()
+	if btn then
+		click(btn)
+		status("Envoyé : " .. code)
+	else
+		status("Bouton introuvable")
+	end
+end
+
+--=============================================================
+-- CAPTURE
+--=============================================================
+local function reset()
+	capturing = false
+	buffer = {}
+	cachedBox = nil
+	token = token + 1
+end
+
+local function finish()
+	if not capturing then return end
+	local code = table.concat(buffer)
+	capturing = false
+	token = token + 1
+	if code ~= "" then submit(code) end
+end
+
+local function armTimeout()
+	token = token + 1
+	local my = token
+	task.delay(CONFIG.pieceTimeout, function()
+		if my == token and capturing and #buffer > 0 then finish() end
+	end)
+end
+
+local function push(piece)
+	piece = piece:gsub("[%s:]+", "")
+	if piece == "" then return end
+	if CONFIG.uppercase then piece = piece:upper() end
+
+	table.insert(buffer, piece)
+	status(("Capture %d/%d : %s"):format(#buffer, CONFIG.pieces, piece))
+
+	-- écriture en direct dans le champ
+	if not cachedBox or not cachedBox.Parent then
+		cachedBox = findBox()
+		if not cachedBox then
+			openPanel()
+			task.wait(0.35)
+			cachedBox = findBox()
+		end
+	end
+	if cachedBox then
+		pcall(function() cachedBox.Text = table.concat(buffer) end)
+	end
+
+	if #buffer >= CONFIG.pieces then finish() else armTimeout() end
+end
+
+local function onMessage(speaker, text)
+	if not speaker or not text then return end
+	local now = os.clock()
+	if text == lastText and now - lastTime < 0.3 then return end
+	lastText, lastTime = text, now
+
+	local sp = speaker:lower()
+	local allowed = false
+	for _, n in ipairs(CONFIG.creatorNames) do
+		if sp:find(n, 1, true) then allowed = true break end
+	end
+	if not allowed then return end
+
+	local clean = text:gsub("^%s+", ""):gsub("%s+$", "")
+	local low = norm(clean)
+
+	for _, t in ipairs(CONFIG.triggers) do
+		local s = low:find(t, 1, true)
+		if s then
+			reset()
+			capturing = true
+			status("Capture en cours...")
+			armTimeout()
+			local rest = clean:sub(s + #t):gsub("^[:%s]+", "")
+			if rest ~= "" then push(rest) end
+			return
+		end
+	end
+
+	if capturing then
+		if #clean <= CONFIG.maxPieceLen then push(clean) end
+		return
+	end
+
+	if not CONFIG.requireTrigger and #clean <= CONFIG.maxPieceLen then
+		capturing = true
+		status("Capture auto...")
+		armTimeout()
+		push(clean)
+	end
+end
+
+--=============================================================
+-- HOOKS CHAT
+--=============================================================
+pcall(function()
+	TCS.MessageReceived:Connect(function(msg)
+		local src = msg.TextSource
+		onMessage(src and src.UserName, msg.Text)
+	end)
+end)
+
+task.spawn(function()
+	local ev = RS:WaitForChild("DefaultChatSystemChatEvents", 20)
+	if not ev then return end
+	local omd = ev:WaitForChild("OnMessageDoneFiltering", 20)
+	if not omd then return end
+	omd.OnClientEvent:Connect(function(data)
+		if type(data) ~= "table" then return end
+		onMessage(data.FromSpeaker or data.SpeakerDisplayName, data.Message)
+	end)
+end)
+
+--=============================================================
+-- UI
+--=============================================================
+local parent = (gethui and gethui()) or CoreGui
+local old = parent:FindFirstChild("SAB_CODE")
+if old then old:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "SAB_CODE"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999
+gui.Parent = parent
+
+local f = Instance.new("Frame")
+f.Size = UDim2.new(0, 220, 0, 232)
+f.Position = UDim2.new(0, 20, 0.5, 20)
+f.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+f.BorderSizePixel = 0
+f.Active = true
+f.Parent = gui
+Instance.new("UICorner", f).CornerRadius = UDim.new(0, 10)
+local st = Instance.new("UIStroke", f)
+st.Color = Color3.fromRGB(60, 60, 75)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 32)
+title.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+title.BorderSizePixel = 0
+title.Text = "CODE SNIPER"
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextColor3 = Color3.fromRGB(230, 230, 240)
+title.Parent = f
+Instance.new("UICorner", title).CornerRadius = UDim.new(0, 10)
+
+local dragging, dragStart, startPos
+title.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		dragging, dragStart, startPos = true, i.Position, f.Position
+	end
+end)
+UIS.InputChanged:Connect(function(i)
+	if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		local d = i.Position - dragStart
+		f.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end)
+UIS.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		dragging = false
+	end
+end)
+
+statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -20, 0, 34)
+statusLabel.Position = UDim2.new(0, 10, 0, 38)
+statusLabel.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+statusLabel.BorderSizePixel = 0
+statusLabel.Font = Enum.Font.GothamMedium
+statusLabel.TextSize = 11
+statusLabel.TextWrapped = true
+statusLabel.TextColor3 = Color3.fromRGB(120, 220, 160)
+statusLabel.Text = "Filtre : JumpScare"
+statusLabel.Parent = f
+Instance.new("UICorner", statusLabel).CornerRadius = UDim.new(0, 8)
+
+local function makeBox(ph, y, def, done)
+	local b = Instance.new("TextBox")
+	b.Size = UDim2.new(1, -20, 0, 30)
+	b.Position = UDim2.new(0, 10, 0, y)
+	b.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+	b.BorderSizePixel = 0
+	b.Font = Enum.Font.GothamMedium
+	b.TextSize = 12
+	b.TextColor3 = Color3.fromRGB(220, 220, 230)
+	b.PlaceholderText = ph
+	b.Text = def or ""
+	b.ClearTextOnFocus = false
+	b.Parent = f
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	b.FocusLost:Connect(function() done(b.Text) end)
+	return b
+end
+
+makeBox("pseudo créateur", 78, "JumpScare", function(t)
+	CONFIG.creatorNames = {}
+	for w in t:gmatch("%S+") do table.insert(CONFIG.creatorNames, w:lower()) end
+	status("Filtre : " .. t)
+end)
+
+makeBox("nb de mots", 114, "3", function(t)
+	local n = tonumber(t)
+	if n and n >= 1 and n <= 10 then CONFIG.pieces = n end
+	status("Mots : " .. CONFIG.pieces)
+end)
+
+local row = Instance.new("Frame")
+row.Size = UDim2.new(1, -20, 0, 34)
+row.Position = UDim2.new(0, 10, 0, 150)
+row.BackgroundTransparency = 1
+row.Parent = f
+
+local function halfBtn(txt, left, color, fn)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0.5, -5, 1, 0)
+	b.Position = left and UDim2.new(0, 0, 0, 0) or UDim2.new(0.5, 5, 0, 0)
+	b.BackgroundColor3 = color
+	b.BorderSizePixel = 0
+	b.Font = Enum.Font.GothamMedium
+	b.TextSize = 11
+	b.TextColor3 = Color3.fromRGB(235, 240, 245)
+	b.Text = txt
+	b.Parent = row
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	b.Activated:Connect(fn)
+	return b
+end
+
+halfBtn("Test", true, Color3.fromRGB(45, 90, 150), function()
+	status("Test en cours...")
+	task.wait(0.15)
+	onMessage("JumpScare", "USE CODE :")
+	task.wait(0.35) onMessage("JumpScare", "Drag")
+	task.wait(0.35) onMessage("JumpScare", "Or")
+	task.wait(0.35) onMessage("JumpScare", "Hydra")
+end)
+
+halfBtn("Reset", false, Color3.fromRGB(60, 30, 35), function()
+	reset()
+	status("Reset")
+end)
+
+local findDbg = Instance.new("TextButton")
+findDbg.Size = UDim2.new(1, -20, 0, 32)
+findDbg.Position = UDim2.new(0, 10, 0, 190)
+findDbg.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+findDbg.BorderSizePixel = 0
+findDbg.Font = Enum.Font.GothamMedium
+findDbg.TextSize = 11
+findDbg.TextColor3 = Color3.fromRGB(220, 220, 230)
+findDbg.Text = "Vérifier champ + bouton"
+findDbg.Parent = f
+Instance.new("UICorner", findDbg).CornerRadius = UDim.new(0, 8)
+findDbg.Activated:Connect(function()
+	local box = findBox()
+	if not box then status("Champ NON trouvé") return end
+	cachedBox = box
+	local btn = findSubmit()
+	if not btn then status("Champ OK, bouton NON trouvé") return end
+	status("Champ + bouton trouvés (" .. btn.ClassName .. ")")
+end)
