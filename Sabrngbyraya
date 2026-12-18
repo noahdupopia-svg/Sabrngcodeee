@@ -1,28 +1,33 @@
 --=============================================================
--- SAB RNG | AUTO REDEEM SNIPER  (v4)
+-- SAB RNG | AUTO REDEEM SNIPER  (v21 — strict 3/3, pièces 1 lettre)
 -- Delta Executor / Android
 --=============================================================
 
 local Players = game:GetService("Players")
 local UIS     = game:GetService("UserInputService")
-local CoreGui = game:GetService("CoreGui")
 local RS      = game:GetService("ReplicatedStorage")
 local TCS     = game:GetService("TextChatService")
 local LP      = Players.LocalPlayer
+local pg      = LP:FindFirstChild("PlayerGui")
 
 local CONFIG = {
-	triggers     = { "use code :", "use code", "code is :", "code is", "code :", "code:", "code" },
+	triggers     = { "use code :", "use code", "code is :", "code is", "code :", "code:" },
 	pieces       = 3,
-	pieceTimeout = 3.5,
+	pieceTimeout = 12.0,  -- filet de sécurité seulement (silence très long)
+	dupWin       = 0.7,
+	armWindow    = 60,    -- une séquence reste ouverte jusqu'à 60 s sans rien
+	minPieceLen  = 1,     -- accepte les pièces d'une seule lettre (I, W, ...)
 	maxPieceLen  = 24,
-	creatorNames = { "jumpscare" },
-	requireTrigger = true,
 	uppercase    = false,
 }
 
+local submit, push, onMessage
 local capturing, buffer = false, {}
-local token, lastText, lastTime = 0, "", 0
-local cachedBox
+local token, lastMsg, lastMsgAt, armedAt = 0, "", 0, 0
+local lastPiece, lastPieceAt = "", 0
+local stalled, submittedCode = false, ""
+local cachedBox, submitBtn
+local remoteOk = false
 
 --=============================================================
 -- OUTILS
@@ -31,8 +36,20 @@ local function norm(s)
 	return (s or ""):lower():gsub("é","e"):gsub("è","e"):gsub("à","a"):gsub("ç","c")
 end
 
-local function ownGui(inst)
-	local p = inst
+local function strip(h)
+	h = h:gsub("<[^>]*>", "")
+	h = h:gsub("&amp;", "&"):gsub("&lt;", "<"):gsub("&gt;", ">")
+	h = h:gsub("&quot;", '"')
+	return h
+end
+
+local function clean(s)
+	s = strip(s or "")
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function ownGui(i)
+	local p = i
 	while p do
 		if p.Name == "SAB_CODE" then return true end
 		p = p.Parent
@@ -41,7 +58,6 @@ local function ownGui(inst)
 end
 
 local function allGui(fn)
-	local pg = LP:FindFirstChild("PlayerGui")
 	if not pg then return end
 	for _, d in ipairs(pg:GetDescendants()) do
 		if not ownGui(d) then fn(d) end
@@ -54,8 +70,7 @@ local function findPanel()
 		if label then return end
 		if d:IsA("TextLabel") then
 			local t = norm(d.Text)
-			if t:find("redeem codes", 1, true) or t:find("codes from", 1, true)
-				or t:find("echangez les codes", 1, true) or t:find("codes de", 1, true) then
+			if t:find("redeem codes", 1, true) or t:find("codes from", 1, true) then
 				label = d
 			end
 		end
@@ -78,19 +93,11 @@ local function findBox()
 	local b
 	allGui(function(d)
 		if b then return end
-		if d:IsA("TextBox") then
-			local ph = norm(d.PlaceholderText)
-			if ph:find("code here", 1, true) or ph:find("code", 1, true) then b = d end
-		end
-	end)
-	if b then return b end
-	allGui(function(d)
-		if not b and d:IsA("TextBox") then b = d end
+		if d:IsA("TextBox") and norm(d.PlaceholderText):find("code", 1, true) then b = d end
 	end)
 	return b
 end
 
--- bouton situé SOUS le champ (le X de fermeture est au-dessus)
 local function findSubmit()
 	local box = cachedBox
 	if not box or not box.Parent then box = findBox() end
@@ -110,7 +117,6 @@ local function findSubmit()
 		if best then return best end
 		panel = panel.Parent
 	end
-	-- secours : par texte
 	local b
 	allGui(function(d)
 		if b or not d:IsA("GuiButton") then return end
@@ -128,7 +134,6 @@ local function openPanel()
 	if btn then
 		pcall(function() firesignal(btn.Activated) end)
 		pcall(function() firesignal(btn.MouseButton1Click) end)
-		return true
 	end
 end
 
@@ -136,7 +141,6 @@ local function click(b)
 	if not b then return end
 	pcall(function() firesignal(b.Activated) end)
 	pcall(function() firesignal(b.MouseButton1Click) end)
-	pcall(function() firesignal(b.MouseButton2Click) end)
 	for _, c in ipairs(b:GetDescendants()) do
 		if c:IsA("GuiButton") then
 			pcall(function() firesignal(c.Activated) end)
@@ -146,162 +150,9 @@ local function click(b)
 end
 
 --=============================================================
--- SOUMISSION
---=============================================================
-local statusLabel
-local function status(t)
-	if statusLabel then statusLabel.Text = t end
-	print("[SNIPER] " .. t)
-end
-
-local function submit(code)
-	local box = cachedBox
-	if not box or not box.Parent then
-		box = findBox()
-		if not box then
-			openPanel()
-			task.wait(0.5)
-			box = findBox()
-		end
-	end
-	if not box then
-		status("Champ introuvable")
-		return
-	end
-	cachedBox = box
-
-	box.Text = code
-	task.wait(0.06)
-	if box.Text ~= code then box.Text = code end
-	pcall(function() firesignal(box.FocusLost, true) end)
-	task.wait(0.06)
-
-	local btn = findSubmit()
-	if btn then
-		click(btn)
-		status("Envoyé : " .. code)
-	else
-		status("Bouton introuvable")
-	end
-end
-
---=============================================================
--- CAPTURE
---=============================================================
-local function reset()
-	capturing = false
-	buffer = {}
-	cachedBox = nil
-	token = token + 1
-end
-
-local function finish()
-	if not capturing then return end
-	local code = table.concat(buffer)
-	capturing = false
-	token = token + 1
-	if code ~= "" then submit(code) end
-end
-
-local function armTimeout()
-	token = token + 1
-	local my = token
-	task.delay(CONFIG.pieceTimeout, function()
-		if my == token and capturing and #buffer > 0 then finish() end
-	end)
-end
-
-local function push(piece)
-	piece = piece:gsub("[%s:]+", "")
-	if piece == "" then return end
-	if CONFIG.uppercase then piece = piece:upper() end
-
-	table.insert(buffer, piece)
-	status(("Capture %d/%d : %s"):format(#buffer, CONFIG.pieces, piece))
-
-	-- écriture en direct dans le champ
-	if not cachedBox or not cachedBox.Parent then
-		cachedBox = findBox()
-		if not cachedBox then
-			openPanel()
-			task.wait(0.35)
-			cachedBox = findBox()
-		end
-	end
-	if cachedBox then
-		pcall(function() cachedBox.Text = table.concat(buffer) end)
-	end
-
-	if #buffer >= CONFIG.pieces then finish() else armTimeout() end
-end
-
-local function onMessage(speaker, text)
-	if not speaker or not text then return end
-	local now = os.clock()
-	if text == lastText and now - lastTime < 0.3 then return end
-	lastText, lastTime = text, now
-
-	local sp = speaker:lower()
-	local allowed = false
-	for _, n in ipairs(CONFIG.creatorNames) do
-		if sp:find(n, 1, true) then allowed = true break end
-	end
-	if not allowed then return end
-
-	local clean = text:gsub("^%s+", ""):gsub("%s+$", "")
-	local low = norm(clean)
-
-	for _, t in ipairs(CONFIG.triggers) do
-		local s = low:find(t, 1, true)
-		if s then
-			reset()
-			capturing = true
-			status("Capture en cours...")
-			armTimeout()
-			local rest = clean:sub(s + #t):gsub("^[:%s]+", "")
-			if rest ~= "" then push(rest) end
-			return
-		end
-	end
-
-	if capturing then
-		if #clean <= CONFIG.maxPieceLen then push(clean) end
-		return
-	end
-
-	if not CONFIG.requireTrigger and #clean <= CONFIG.maxPieceLen then
-		capturing = true
-		status("Capture auto...")
-		armTimeout()
-		push(clean)
-	end
-end
-
---=============================================================
--- HOOKS CHAT
---=============================================================
-pcall(function()
-	TCS.MessageReceived:Connect(function(msg)
-		local src = msg.TextSource
-		onMessage(src and src.UserName, msg.Text)
-	end)
-end)
-
-task.spawn(function()
-	local ev = RS:WaitForChild("DefaultChatSystemChatEvents", 20)
-	if not ev then return end
-	local omd = ev:WaitForChild("OnMessageDoneFiltering", 20)
-	if not omd then return end
-	omd.OnClientEvent:Connect(function(data)
-		if type(data) ~= "table" then return end
-		onMessage(data.FromSpeaker or data.SpeakerDisplayName, data.Message)
-	end)
-end)
-
---=============================================================
 -- UI
 --=============================================================
-local parent = (gethui and gethui()) or CoreGui
+local parent = (gethui and gethui()) or game:GetService("CoreGui")
 local old = parent:FindFirstChild("SAB_CODE")
 if old then old:Destroy() end
 
@@ -313,8 +164,8 @@ gui.DisplayOrder = 999
 gui.Parent = parent
 
 local f = Instance.new("Frame")
-f.Size = UDim2.new(0, 220, 0, 232)
-f.Position = UDim2.new(0, 20, 0.5, 20)
+f.Size = UDim2.new(0, 245, 0, 352)
+f.Position = UDim2.new(0, 16, 0, 70)
 f.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
 f.BorderSizePixel = 0
 f.Active = true
@@ -324,129 +175,423 @@ local st = Instance.new("UIStroke", f)
 st.Color = Color3.fromRGB(60, 60, 75)
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, 0, 0, 32)
+title.Size = UDim2.new(1, 0, 0, 30)
 title.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
 title.BorderSizePixel = 0
 title.Text = "CODE SNIPER"
 title.Font = Enum.Font.GothamBold
-title.TextSize = 13
-title.TextColor3 = Color3.fromRGB(230, 230, 240)
+title.TextSize = 12
+title.TextColor3 = Color3.fromRGB(235, 235, 240)
 title.Parent = f
 Instance.new("UICorner", title).CornerRadius = UDim.new(0, 10)
 
-local dragging, dragStart, startPos
+local drag, ds, ps
 title.InputBegan:Connect(function(i)
 	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-		dragging, dragStart, startPos = true, i.Position, f.Position
+		drag, ds, ps = true, i.Position, f.Position
 	end
 end)
 UIS.InputChanged:Connect(function(i)
-	if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-		local d = i.Position - dragStart
-		f.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		local d = i.Position - ds
+		f.Position = UDim2.new(ps.X.Scale, ps.X.Offset + d.X, ps.Y.Scale, ps.Y.Offset + d.Y)
 	end
 end)
 UIS.InputEnded:Connect(function(i)
-	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-		dragging = false
-	end
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end
 end)
 
-statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -20, 0, 34)
-statusLabel.Position = UDim2.new(0, 10, 0, 38)
-statusLabel.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
-statusLabel.BorderSizePixel = 0
-statusLabel.Font = Enum.Font.GothamMedium
-statusLabel.TextSize = 11
-statusLabel.TextWrapped = true
-statusLabel.TextColor3 = Color3.fromRGB(120, 220, 160)
-statusLabel.Text = "Filtre : JumpScare"
-statusLabel.Parent = f
-Instance.new("UICorner", statusLabel).CornerRadius = UDim.new(0, 8)
+local statusL = Instance.new("TextLabel")
+statusL.Size = UDim2.new(1, -20, 0, 28)
+statusL.Position = UDim2.new(0, 10, 0, 36)
+statusL.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+statusL.BorderSizePixel = 0
+statusL.Font = Enum.Font.GothamMedium
+statusL.TextSize = 11
+statusL.TextWrapped = true
+statusL.TextColor3 = Color3.fromRGB(120, 220, 160)
+statusL.Text = "Recherche remote..."
+statusL.Parent = f
+Instance.new("UICorner", statusL).CornerRadius = UDim.new(0, 8)
 
-local function makeBox(ph, y, def, done)
-	local b = Instance.new("TextBox")
-	b.Size = UDim2.new(1, -20, 0, 30)
-	b.Position = UDim2.new(0, 10, 0, y)
-	b.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
-	b.BorderSizePixel = 0
-	b.Font = Enum.Font.GothamMedium
-	b.TextSize = 12
-	b.TextColor3 = Color3.fromRGB(220, 220, 230)
-	b.PlaceholderText = ph
-	b.Text = def or ""
-	b.ClearTextOnFocus = false
-	b.Parent = f
-	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-	b.FocusLost:Connect(function() done(b.Text) end)
-	return b
+local codeL = Instance.new("TextLabel")
+codeL.Size = UDim2.new(1, -20, 0, 24)
+codeL.Position = UDim2.new(0, 10, 0, 70)
+codeL.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+codeL.BorderSizePixel = 0
+codeL.Font = Enum.Font.Code
+codeL.TextSize = 13
+codeL.TextColor3 = Color3.fromRGB(255, 205, 110)
+codeL.Text = "—"
+codeL.Parent = f
+Instance.new("UICorner", codeL).CornerRadius = UDim.new(0, 6)
+
+local logL = Instance.new("TextLabel")
+logL.Size = UDim2.new(1, -20, 0, 58)
+logL.Position = UDim2.new(0, 10, 0, 100)
+logL.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+logL.BorderSizePixel = 0
+logL.Font = Enum.Font.Code
+logL.TextSize = 9
+logL.TextWrapped = true
+logL.TextXAlignment = Enum.TextXAlignment.Left
+logL.TextYAlignment = Enum.TextYAlignment.Top
+logL.TextColor3 = Color3.fromRGB(170, 170, 185)
+logL.Text = ""
+logL.Parent = f
+Instance.new("UICorner", logL).CornerRadius = UDim.new(0, 6)
+
+local lines = {}
+local function log(t)
+	table.insert(lines, t)
+	while #lines > 5 do table.remove(lines, 1) end
+	logL.Text = table.concat(lines, "\n")
 end
 
-makeBox("pseudo créateur", 78, "JumpScare", function(t)
-	CONFIG.creatorNames = {}
-	for w in t:gmatch("%S+") do table.insert(CONFIG.creatorNames, w:lower()) end
-	status("Filtre : " .. t)
-end)
-
-makeBox("nb de mots", 114, "3", function(t)
-	local n = tonumber(t)
+local nbBox = Instance.new("TextBox")
+nbBox.Size = UDim2.new(1, -20, 0, 26)
+nbBox.Position = UDim2.new(0, 10, 0, 164)
+nbBox.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+nbBox.BorderSizePixel = 0
+nbBox.Font = Enum.Font.GothamMedium
+nbBox.TextSize = 11
+nbBox.TextColor3 = Color3.fromRGB(220, 220, 230)
+nbBox.PlaceholderText = "nb de mots"
+nbBox.Text = "3"
+nbBox.ClearTextOnFocus = false
+nbBox.Parent = f
+Instance.new("UICorner", nbBox).CornerRadius = UDim.new(0, 6)
+nbBox.FocusLost:Connect(function()
+	local n = tonumber(nbBox.Text)
 	if n and n >= 1 and n <= 10 then CONFIG.pieces = n end
-	status("Mots : " .. CONFIG.pieces)
+	nbBox.Text = tostring(CONFIG.pieces)
+	statusL.Text = "Mots requis : " .. CONFIG.pieces
 end)
 
 local row = Instance.new("Frame")
-row.Size = UDim2.new(1, -20, 0, 34)
-row.Position = UDim2.new(0, 10, 0, 150)
+row.Size = UDim2.new(1, -20, 0, 30)
+row.Position = UDim2.new(0, 10, 0, 196)
 row.BackgroundTransparency = 1
 row.Parent = f
 
-local function halfBtn(txt, left, color, fn)
+local function mkBtn(txt, left, color, parentFrame, fn)
 	local b = Instance.new("TextButton")
-	b.Size = UDim2.new(0.5, -5, 1, 0)
-	b.Position = left and UDim2.new(0, 0, 0, 0) or UDim2.new(0.5, 5, 0, 0)
+	b.Size = UDim2.new(0.5, -4, 1, 0)
+	b.Position = left and UDim2.new(0, 0, 0, 0) or UDim2.new(0.5, 4, 0, 0)
 	b.BackgroundColor3 = color
 	b.BorderSizePixel = 0
 	b.Font = Enum.Font.GothamMedium
 	b.TextSize = 11
 	b.TextColor3 = Color3.fromRGB(235, 240, 245)
 	b.Text = txt
-	b.Parent = row
+	b.Parent = parentFrame
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
 	b.Activated:Connect(fn)
 	return b
 end
 
-halfBtn("Test", true, Color3.fromRGB(45, 90, 150), function()
-	status("Test en cours...")
-	task.wait(0.15)
-	onMessage("JumpScare", "USE CODE :")
-	task.wait(0.35) onMessage("JumpScare", "Drag")
-	task.wait(0.35) onMessage("JumpScare", "Or")
-	task.wait(0.35) onMessage("JumpScare", "Hydra")
+mkBtn("Test", true, Color3.fromRGB(45, 90, 150), row, function()
+	if not onMessage then statusL.Text = "Pas chargé" return end
+	buffer = {}
+	capturing = false
+	stalled = false
+	token = token + 1
+	statusL.Text = "Test..."
+	onMessage("USE CODE :")
+	task.wait(0.3) onMessage("Drag")
+	task.wait(0.3) onMessage("Or")
+	task.wait(0.3) onMessage("Hydra")
 end)
 
-halfBtn("Reset", false, Color3.fromRGB(60, 30, 35), function()
-	reset()
-	status("Reset")
+mkBtn("Reset", false, Color3.fromRGB(60, 30, 35), row, function()
+	capturing = false
+	stalled = false
+	buffer = {}
+	token = token + 1
+	submittedCode = ""
+	codeL.Text = "—"
+	statusL.Text = remoteOk and "Remote OK, désarmé" or "Reset"
 end)
 
-local findDbg = Instance.new("TextButton")
-findDbg.Size = UDim2.new(1, -20, 0, 32)
-findDbg.Position = UDim2.new(0, 10, 0, 190)
-findDbg.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
-findDbg.BorderSizePixel = 0
-findDbg.Font = Enum.Font.GothamMedium
-findDbg.TextSize = 11
-findDbg.TextColor3 = Color3.fromRGB(220, 220, 230)
-findDbg.Text = "Vérifier champ + bouton"
-findDbg.Parent = f
-Instance.new("UICorner", findDbg).CornerRadius = UDim.new(0, 8)
-findDbg.Activated:Connect(function()
-	local box = findBox()
-	if not box then status("Champ NON trouvé") return end
+local dbg = mkBtn("Vérifier champ + bouton", true, Color3.fromRGB(30, 30, 36), f, function()
+	local b = findBox()
+	if not b then statusL.Text = "Champ NON trouvé" return end
+	cachedBox = b
+	local s = findSubmit()
+	submitBtn = s
+	statusL.Text = s and ("OK (" .. s.ClassName .. ")") or "Champ OK, bouton NON trouvé"
+end)
+dbg.Size = UDim2.new(1, -20, 0, 22)
+dbg.Position = UDim2.new(0, 10, 0, 292)
+dbg.TextSize = 10
+dbg.TextColor3 = Color3.fromRGB(200, 200, 210)
+
+--=============================================================
+-- SOUMISSION
+--=============================================================
+local lastSubmit, lastSubmitAt = "", 0
+
+submit = function(code)
+	if code == "" then return end
+	if code == lastSubmit and os.clock() - lastSubmitAt < 2 then return end
+	lastSubmit, lastSubmitAt = code, os.clock()
+	submittedCode = code
+
+	local box = cachedBox
+	if not box or not box.Parent then
+		box = findBox()
+		if not box then
+			openPanel()
+			box = findBox()
+		end
+	end
+	if not box then statusL.Text = "Champ introuvable" return end
 	cachedBox = box
-	local btn = findSubmit()
-	if not btn then status("Champ OK, bouton NON trouvé") return end
-	status("Champ + bouton trouvés (" .. btn.ClassName .. ")")
+
+	box.Text = code
+	pcall(function() firesignal(box.FocusLost, true) end)
+
+	local b = submitBtn
+	if not b or not b.Parent then
+		b = findSubmit()
+		submitBtn = b
+	end
+	if b then
+		click(b)
+		statusL.Text = "Envoyé : " .. code
+	else
+		statusL.Text = "Bouton introuvable"
+	end
+end
+
+--=============================================================
+-- CAPTURE (strict : rien ne part avant le compte complet)
+--=============================================================
+push = function(piece, fromChat)
+	if not capturing then return end
+
+	piece = piece:gsub("[%s:]+", "")
+	if piece == "" then return end
+	if CONFIG.uppercase then piece = piece:upper() end
+	if #buffer >= CONFIG.pieces then return end
+
+	if piece == lastPiece and os.clock() - lastPieceAt < CONFIG.dupWin then return end
+	lastPiece, lastPieceAt = piece, os.clock()
+	stalled = false
+
+	table.insert(buffer, piece)
+	codeL.Text = table.concat(buffer, " ")
+	statusL.Text = ("Capture %d/%d"):format(#buffer, CONFIG.pieces)
+	log("+ " .. piece)
+
+	if not cachedBox or not cachedBox.Parent then
+		cachedBox = findBox()
+		if not cachedBox then
+			openPanel()
+			cachedBox = findBox()
+		end
+	end
+	if cachedBox then
+		pcall(function() cachedBox.Text = table.concat(buffer) end)
+	end
+
+	token = token + 1
+	local my = token
+
+	-- incomplet : on n'envoie RIEN, on attend le mot suivant
+	if #buffer < CONFIG.pieces then
+		task.delay(CONFIG.pieceTimeout, function()
+			if my ~= token then return end
+			if not capturing or #buffer == 0 or #buffer >= CONFIG.pieces then return end
+			-- silence anormalement long : le code est probablement plus court
+			stalled = true
+			local code = table.concat(buffer)
+			if code ~= submittedCode then submit(code) end
+			-- on garde la séquence ouverte : si un mot arrive encore, il complète
+		end)
+		return
+	end
+
+	-- compte atteint : envoi immédiat et fermeture
+	task.delay(0.02, function()
+		if my ~= token then return end
+		capturing = false
+		stalled = false
+		submit(table.concat(buffer))
+	end)
+end
+
+onMessage = function(text, fromChat)
+	if not text then return end
+	local raw = clean(text)
+	if raw == "" then return end
+
+	if fromChat and remoteOk then return end
+
+	if fromChat then
+		local m = raw:match("^[^:]-:%s*(.+)$")
+		if m then raw = clean(m) end
+	end
+	if raw == "" then return end
+
+	local now = os.clock()
+	if raw == lastMsg and now - lastMsgAt < 0.5 then return end
+	lastMsg, lastMsgAt = raw, now
+
+	local low = norm(raw)
+
+	for _, t in ipairs(CONFIG.triggers) do
+		local s = low:find(t, 1, true)
+		if s then
+			local rest = raw:sub(s + #t):gsub("^[:%s]+", "")
+
+			-- séquence en cours → on continue TOUJOURS (même si le jeu écrit lentement)
+			local suite = capturing and #buffer > 0 and #buffer < CONFIG.pieces and not stalled
+
+			if suite then
+				statusL.Text = ("Suite %d/%d"):format(#buffer, CONFIG.pieces)
+			else
+				buffer = {}
+				capturing = true
+				stalled = false
+				lastPiece, lastPieceAt = "", 0
+				armedAt = now
+				submittedCode = ""
+				codeL.Text = "—"
+				statusL.Text = "ARMÉ — attente " .. CONFIG.pieces .. "/" .. CONFIG.pieces
+			end
+
+			if rest ~= "" then
+				for w in rest:gmatch("[^%s]+") do
+					push(w, fromChat)
+					if #buffer >= CONFIG.pieces then break end
+				end
+			end
+			return
+		end
+	end
+
+	if not capturing then return end
+	if #buffer >= CONFIG.pieces then return end
+	if os.clock() - armedAt > CONFIG.armWindow then
+		capturing = false
+		return
+	end
+
+	if #raw >= CONFIG.minPieceLen and #raw <= CONFIG.maxPieceLen
+		and raw:match("^[%a%d][%w_%-%.]*$") then
+		push(raw, fromChat)
+	end
+end
+
+--=============================================================
+-- HOOK REMOTE ANNONCE (source unique)
+--=============================================================
+local hooked = {}
+
+local function hookAnnounce(r)
+	if hooked[r] then return end
+	hooked[r] = true
+	r.OnClientEvent:Connect(function(...)
+		local n = select("#", ...)
+		if n == 0 then return end
+
+		local msg = select(1, ...)
+		if type(msg) ~= "string" or msg == "" then
+			msg = nil
+			for i = 1, n do
+				local v = select(i, ...)
+				if type(v) == "string" and v ~= "" then msg = v break end
+			end
+		end
+		if not msg then return end
+
+		remoteOk = true
+		onMessage(msg, false)
+	end)
+end
+
+for _, d in ipairs(RS:GetDescendants()) do
+	if d:IsA("RemoteEvent") and d.Name:lower():find("announce", 1, true) then
+		hookAnnounce(d)
+	end
+end
+
+RS.DescendantAdded:Connect(function(d)
+	if d:IsA("RemoteEvent") and d.Name:lower():find("announce", 1, true) then
+		hookAnnounce(d)
+	end
 end)
+
+--=============================================================
+-- FALLBACK LABELS (seulement si aucun remote n'a parlé)
+--=============================================================
+local watched = {}
+local perLabel = setmetatable({}, { __mode = "k" })
+
+local function onTextChanged(lbl)
+	if ownGui(lbl) or remoteOk then return end
+	local t = clean(lbl.Text)
+	if t == "" then return end
+	local now = os.clock()
+	local rec = perLabel[lbl]
+	if rec and rec.t == t and now - rec.at < 0.6 then return end
+	perLabel[lbl] = { t = t, at = now }
+	onMessage(t, false)
+end
+
+local function watch(o)
+	if watched[o] then return end
+	watched[o] = true
+	o:GetPropertyChangedSignal("Text"):Connect(function() onTextChanged(o) end)
+end
+
+local function bindAll()
+	if not pg then return end
+	for _, d in ipairs(pg:GetDescendants()) do
+		if d:IsA("TextLabel") or d:IsA("TextButton") then
+			if not ownGui(d) then watch(d) end
+		end
+	end
+end
+
+bindAll()
+pg.DescendantAdded:Connect(function(d)
+	if d:IsA("TextLabel") or d:IsA("TextButton") then
+		if not ownGui(d) then watch(d) end
+	end
+end)
+
+--=============================================================
+-- PRÉ-CHARGEMENT
+--=============================================================
+task.spawn(function()
+	task.wait(0.6)
+	openPanel()
+	task.wait(0.25)
+	local b = findBox()
+	if b then
+		cachedBox = b
+		submitBtn = findSubmit()
+		statusL.Text = "Prêt — strict 3/3"
+	end
+end)
+
+--=============================================================
+-- CHAT (secours seulement)
+--=============================================================
+pcall(function()
+	TCS.MessageReceived:Connect(function(m) onMessage(m.Text, true) end)
+end)
+
+task.spawn(function()
+	local ev = RS:FindFirstChild("DefaultChatSystemChatEvents") or RS:FindFirstChild("DefaultSystemChatEvents")
+	if not ev then return end
+	local omd = ev:WaitForChild("OnMessageDoneFiltering", 20)
+	if not omd then return end
+	omd.OnClientEvent:Connect(function(d)
+		if type(d) == "table" then onMessage(d.Message, true) end
+	end)
+end)
+
+statusL.Text = "Prêt — strict 3/3"
