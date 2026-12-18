@@ -1,5 +1,5 @@
 --=============================================================
--- SAB RNG | AUTO REDEEM SNIPER  (v21 — strict 3/3, pièces 1 lettre)
+-- SAB RNG | AUTO REDEEM SNIPER  (v22 — redeem uniquement au compte plein)
 -- Delta Executor / Android
 --=============================================================
 
@@ -13,7 +13,6 @@ local pg      = LP:FindFirstChild("PlayerGui")
 local CONFIG = {
 	triggers     = { "use code :", "use code", "code is :", "code is", "code :", "code:" },
 	pieces       = 3,
-	pieceTimeout = 12.0,  -- filet de sécurité seulement (silence très long)
 	dupWin       = 0.7,
 	armWindow    = 60,    -- une séquence reste ouverte jusqu'à 60 s sans rien
 	minPieceLen  = 1,     -- accepte les pièces d'une seule lettre (I, W, ...)
@@ -25,7 +24,6 @@ local submit, push, onMessage
 local capturing, buffer = false, {}
 local token, lastMsg, lastMsgAt, armedAt = 0, "", 0, 0
 local lastPiece, lastPieceAt = "", 0
-local stalled, submittedCode = false, ""
 local cachedBox, submitBtn
 local remoteOk = false
 
@@ -294,7 +292,6 @@ mkBtn("Test", true, Color3.fromRGB(45, 90, 150), row, function()
 	if not onMessage then statusL.Text = "Pas chargé" return end
 	buffer = {}
 	capturing = false
-	stalled = false
 	token = token + 1
 	statusL.Text = "Test..."
 	onMessage("USE CODE :")
@@ -305,10 +302,8 @@ end)
 
 mkBtn("Reset", false, Color3.fromRGB(60, 30, 35), row, function()
 	capturing = false
-	stalled = false
 	buffer = {}
 	token = token + 1
-	submittedCode = ""
 	codeL.Text = "—"
 	statusL.Text = remoteOk and "Remote OK, désarmé" or "Reset"
 end)
@@ -335,7 +330,6 @@ submit = function(code)
 	if code == "" then return end
 	if code == lastSubmit and os.clock() - lastSubmitAt < 2 then return end
 	lastSubmit, lastSubmitAt = code, os.clock()
-	submittedCode = code
 
 	local box = cachedBox
 	if not box or not box.Parent then
@@ -365,7 +359,7 @@ submit = function(code)
 end
 
 --=============================================================
--- CAPTURE (strict : rien ne part avant le compte complet)
+-- CAPTURE (aucun redeem avant le compte plein)
 --=============================================================
 push = function(piece, fromChat)
 	if not capturing then return end
@@ -377,7 +371,6 @@ push = function(piece, fromChat)
 
 	if piece == lastPiece and os.clock() - lastPieceAt < CONFIG.dupWin then return end
 	lastPiece, lastPieceAt = piece, os.clock()
-	stalled = false
 
 	table.insert(buffer, piece)
 	codeL.Text = table.concat(buffer, " ")
@@ -395,28 +388,15 @@ push = function(piece, fromChat)
 		pcall(function() cachedBox.Text = table.concat(buffer) end)
 	end
 
+	-- incomplet : on ne fait que remplir le champ, aucun envoi
+	if #buffer < CONFIG.pieces then return end
+
+	-- compte atteint : envoi et fermeture de la séquence
 	token = token + 1
 	local my = token
-
-	-- incomplet : on n'envoie RIEN, on attend le mot suivant
-	if #buffer < CONFIG.pieces then
-		task.delay(CONFIG.pieceTimeout, function()
-			if my ~= token then return end
-			if not capturing or #buffer == 0 or #buffer >= CONFIG.pieces then return end
-			-- silence anormalement long : le code est probablement plus court
-			stalled = true
-			local code = table.concat(buffer)
-			if code ~= submittedCode then submit(code) end
-			-- on garde la séquence ouverte : si un mot arrive encore, il complète
-		end)
-		return
-	end
-
-	-- compte atteint : envoi immédiat et fermeture
 	task.delay(0.02, function()
 		if my ~= token then return end
 		capturing = false
-		stalled = false
 		submit(table.concat(buffer))
 	end)
 end
@@ -446,17 +426,15 @@ onMessage = function(text, fromChat)
 			local rest = raw:sub(s + #t):gsub("^[:%s]+", "")
 
 			-- séquence en cours → on continue TOUJOURS (même si le jeu écrit lentement)
-			local suite = capturing and #buffer > 0 and #buffer < CONFIG.pieces and not stalled
+			local suite = capturing and #buffer > 0 and #buffer < CONFIG.pieces
 
 			if suite then
 				statusL.Text = ("Suite %d/%d"):format(#buffer, CONFIG.pieces)
 			else
 				buffer = {}
 				capturing = true
-				stalled = false
 				lastPiece, lastPieceAt = "", 0
 				armedAt = now
-				submittedCode = ""
 				codeL.Text = "—"
 				statusL.Text = "ARMÉ — attente " .. CONFIG.pieces .. "/" .. CONFIG.pieces
 			end
@@ -573,7 +551,7 @@ task.spawn(function()
 	if b then
 		cachedBox = b
 		submitBtn = findSubmit()
-		statusL.Text = "Prêt — strict 3/3"
+		statusL.Text = "Prêt — attente 3/3"
 	end
 end)
 
@@ -585,7 +563,7 @@ pcall(function()
 end)
 
 task.spawn(function()
-	local ev = RS:FindFirstChild("DefaultChatSystemChatEvents") or RS:FindFirstChild("DefaultSystemChatEvents")
+	local ev = RS:FindFirstChild("DefaultSystemChatEvents") or RS:FindFirstChild("DefaultSystemChatEvents")
 	if not ev then return end
 	local omd = ev:WaitForChild("OnMessageDoneFiltering", 20)
 	if not omd then return end
@@ -594,4 +572,4 @@ task.spawn(function()
 	end)
 end)
 
-statusL.Text = "Prêt — strict 3/3"
+statusL.Text = "Prêt — attente 3/3"
