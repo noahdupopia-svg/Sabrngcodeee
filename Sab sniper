@@ -1,0 +1,564 @@
+--=============================================================
+-- STEAL A BRAINROT | CODE SNIPER  (v2 — ciblage panneau strict)
+-- Delta Executor / Android
+--=============================================================
+
+local Players = game:GetService("Players")
+local UIS     = game:GetService("UserInputService")
+local RS      = game:GetService("ReplicatedStorage")
+local TCS     = game:GetService("TextChatService")
+local LP      = Players.LocalPlayer
+local pg      = LP:FindFirstChild("PlayerGui")
+
+local CONFIG = {
+	triggers     = { "use code", "new code", "code is :", "code :", "code:" },
+	pieces       = 3,
+	dupWin       = 0.7,
+	armWindow    = 60,
+	maxPieceLen  = 24,
+	uppercase    = true,
+}
+
+local submit, push, onMessage
+local capturing, buffer = false, {}
+local token, lastMsg, lastMsgAt, armedAt = 0, "", 0, 0
+local lastPiece, lastPieceAt = "", 0
+local cachedBox, submitBtn
+local remoteOk = false
+
+local function norm(s)
+	return (s or ""):lower():gsub("é","e"):gsub("è","e"):gsub("à","a"):gsub("ç","c")
+end
+
+local function strip(h)
+	h = h:gsub("<[^>]*>", "")
+	h = h:gsub("&amp;", "&"):gsub("&lt;", "<"):gsub("&gt;", ">")
+	h = h:gsub("&quot;", '"')
+	return h
+end
+
+local function clean(s)
+	return (strip(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function ownGui(i)
+	local p = i
+	while p do
+		if p.Name == "SAB_CODE" then return true end
+		p = p.Parent
+	end
+	return false
+end
+
+local function allGui(fn)
+	if not pg then return end
+	for _, d in ipairs(pg:GetDescendants()) do
+		if not ownGui(d) then fn(d) end
+	end
+end
+
+--=============================================================
+-- LOCALISATION DU PANNEAU CODES
+--=============================================================
+local function findPanel()
+	local label
+	allGui(function(d)
+		if label then return end
+		if d:IsA("TextLabel") then
+			local t = norm(d.Text)
+			if t:find("redeem any", 1, true) or t:find("dlc codes", 1, true)
+				or t:find("codes from", 1, true) or t:find("code here", 1, true) then
+				label = d
+			end
+		end
+	end)
+	if not label then return end
+	local p = label.Parent
+	for _ = 1, 6 do
+		if not p then return end
+		if p:FindFirstChildWhichIsA("TextBox", true) then return p end
+		p = p.Parent
+	end
+end
+
+local function findBox()
+	local panel = findPanel()
+	if panel then
+		local b = panel:FindFirstChildWhichIsA("TextBox", true)
+		if b then return b end
+	end
+	local b
+	allGui(function(d)
+		if b then return end
+		if d:IsA("TextBox") and d.Visible and norm(d.PlaceholderText):find("code here", 1, true) then
+			b = d
+		end
+	end)
+	return b
+end
+
+local function findSubmit()
+	local box = cachedBox
+	if not box or not box.Parent then box = findBox() end
+	if not box then return end
+
+	local panel = box.Parent
+	for _ = 1, 3 do
+		if not panel then break end
+
+		-- 1. par texte, dans le panneau uniquement
+		local byText
+		for _, d in ipairs(panel:GetDescendants()) do
+			if d:IsA("GuiButton") and d.Visible then
+				local t = norm(d.Text)
+				if t:find("submit") or t:find("valider") or t:find("redeem") or t:find("claim") then
+					byText = d
+					break
+				end
+			end
+		end
+		if byText then return byText end
+
+		-- 2. par position, sous le champ, dans le panneau uniquement
+		local best, bestY
+		for _, d in ipairs(panel:GetDescendants()) do
+			if d:IsA("GuiButton") and d.Visible and d.AbsoluteSize.Y > 0 then
+				local y = d.AbsolutePosition.Y
+				if y > box.AbsolutePosition.Y and (not bestY or y < bestY) then
+					best, bestY = d, y
+				end
+			end
+		end
+		if best then return best end
+
+		panel = panel.Parent
+	end
+end
+
+local function openPanel()
+	local btn
+	allGui(function(d)
+		if btn or not d:IsA("GuiButton") then return end
+		if norm(d.Text) == "codes" then btn = d end
+	end)
+	if not btn then
+		allGui(function(d)
+			if btn or not d:IsA("GuiButton") then return end
+			local t = norm(d.Text) .. " " .. norm(d.Name)
+			if t:find("code", 1, true) then btn = d end
+		end)
+	end
+	if btn then
+		pcall(function() firesignal(btn.Activated) end)
+		pcall(function() firesignal(btn.MouseButton1Click) end)
+		return true
+	end
+end
+
+local function click(b)
+	if not b then return end
+	pcall(function() firesignal(b.Activated) end)
+	pcall(function() firesignal(b.MouseButton1Click) end)
+	for _, c in ipairs(b:GetDescendants()) do
+		if c:IsA("GuiButton") then
+			pcall(function() firesignal(c.Activated) end)
+			pcall(function() firesignal(c.MouseButton1Click) end)
+		end
+	end
+end
+
+--=============================================================
+-- UI
+--=============================================================
+local parent = (gethui and gethui()) or game:GetService("CoreGui")
+local old = parent:FindFirstChild("SAB_CODE")
+if old then old:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "SAB_CODE"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999
+gui.Parent = parent
+
+local f = Instance.new("Frame")
+f.Size = UDim2.new(0, 245, 0, 352)
+f.Position = UDim2.new(0, 16, 0, 70)
+f.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+f.BorderSizePixel = 0
+f.Active = true
+f.Parent = gui
+Instance.new("UICorner", f).CornerRadius = UDim.new(0, 10)
+local st = Instance.new("UIStroke", f)
+st.Color = Color3.fromRGB(60, 60, 75)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 30)
+title.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+title.BorderSizePixel = 0
+title.Text = "SaB CODE SNIPER"
+title.Font = Enum.Font.GothamBold
+title.TextSize = 12
+title.TextColor3 = Color3.fromRGB(235, 235, 240)
+title.Parent = f
+Instance.new("UICorner", title).CornerRadius = UDim.new(0, 10)
+
+local drag, ds, ps
+title.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		drag, ds, ps = true, i.Position, f.Position
+	end
+end)
+UIS.InputChanged:Connect(function(i)
+	if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		local d = i.Position - ds
+		f.Position = UDim2.new(ps.X.Scale, ps.X.Offset + d.X, ps.Y.Scale, ps.Y.Offset + d.Y)
+	end
+end)
+UIS.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drag = false end
+end)
+
+local statusL = Instance.new("TextLabel")
+statusL.Size = UDim2.new(1, -20, 0, 28)
+statusL.Position = UDim2.new(0, 10, 0, 36)
+statusL.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+statusL.BorderSizePixel = 0
+statusL.Font = Enum.Font.GothamMedium
+statusL.TextSize = 11
+statusL.TextWrapped = true
+statusL.TextColor3 = Color3.fromRGB(120, 220, 160)
+statusL.Text = "Prêt"
+statusL.Parent = f
+Instance.new("UICorner", statusL).CornerRadius = UDim.new(0, 8)
+
+local codeL = Instance.new("TextLabel")
+codeL.Size = UDim2.new(1, -20, 0, 24)
+codeL.Position = UDim2.new(0, 10, 0, 70)
+codeL.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+codeL.BorderSizePixel = 0
+codeL.Font = Enum.Font.Code
+codeL.TextSize = 13
+codeL.TextColor3 = Color3.fromRGB(255, 205, 110)
+codeL.Text = "—"
+codeL.Parent = f
+Instance.new("UICorner", codeL).CornerRadius = UDim.new(0, 6)
+
+local logL = Instance.new("TextLabel")
+logL.Size = UDim2.new(1, -20, 0, 58)
+logL.Position = UDim2.new(0, 10, 0, 100)
+logL.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+logL.BorderSizePixel = 0
+logL.Font = Enum.Font.Code
+logL.TextSize = 9
+logL.TextWrapped = true
+logL.TextXAlignment = Enum.TextXAlignment.Left
+logL.TextYAlignment = Enum.TextYAlignment.Top
+logL.TextColor3 = Color3.fromRGB(170, 170, 185)
+logL.Text = ""
+logL.Parent = f
+Instance.new("UICorner", logL).CornerRadius = UDim.new(0, 6)
+
+local lines = {}
+local function log(t)
+	table.insert(lines, t)
+	while #lines > 5 do table.remove(lines, 1) end
+	logL.Text = table.concat(lines, "\n")
+end
+
+local nbBox = Instance.new("TextBox")
+nbBox.Size = UDim2.new(1, -20, 0, 26)
+nbBox.Position = UDim2.new(0, 10, 0, 164)
+nbBox.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+nbBox.BorderSizePixel = 0
+nbBox.Font = Enum.Font.GothamMedium
+nbBox.TextSize = 11
+nbBox.TextColor3 = Color3.fromRGB(220, 220, 230)
+nbBox.PlaceholderText = "nb de mots"
+nbBox.Text = "3"
+nbBox.ClearTextOnFocus = false
+nbBox.Parent = f
+Instance.new("UICorner", nbBox).CornerRadius = UDim.new(0, 6)
+nbBox.FocusLost:Connect(function()
+	local n = tonumber(nbBox.Text)
+	if n and n >= 1 and n <= 10 then CONFIG.pieces = n end
+	nbBox.Text = tostring(CONFIG.pieces)
+	statusL.Text = "Mots requis : " .. CONFIG.pieces
+end)
+
+local row = Instance.new("Frame")
+row.Size = UDim2.new(1, -20, 0, 30)
+row.Position = UDim2.new(0, 10, 0, 196)
+row.BackgroundTransparency = 1
+row.Parent = f
+
+local function mkBtn(txt, left, color, parentFrame, fn)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0.5, -4, 1, 0)
+	b.Position = left and UDim2.new(0, 0, 0, 0) or UDim2.new(0.5, 4, 0, 0)
+	b.BackgroundColor3 = color
+	b.BorderSizePixel = 0
+	b.Font = Enum.Font.GothamMedium
+	b.TextSize = 11
+	b.TextColor3 = Color3.fromRGB(235, 240, 245)
+	b.Text = txt
+	b.Parent = parentFrame
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	b.Activated:Connect(fn)
+	return b
+end
+
+mkBtn("Test", true, Color3.fromRGB(45, 90, 150), row, function()
+	if not onMessage then return end
+	buffer = {}
+	capturing = false
+	token = token + 1
+	logL.Text = ""
+	statusL.Text = "Test..."
+	onMessage("USE CODE :")
+	task.wait(0.3) onMessage("DRAG")
+	task.wait(0.3) onMessage("OR")
+	task.wait(0.3) onMessage("HYDRA")
+end)
+
+mkBtn("Reset", false, Color3.fromRGB(60, 30, 35), row, function()
+	capturing = false
+	buffer = {}
+	token = token + 1
+	codeL.Text = "—"
+	statusL.Text = "Reset"
+end)
+
+local dbg = mkBtn("Vérifier champ + bouton", true, Color3.fromRGB(30, 30, 36), f, function()
+	local b = findBox()
+	if not b then statusL.Text = "Champ NON trouvé" return end
+	cachedBox = b
+	local s = findSubmit()
+	submitBtn = s
+	statusL.Text = s and ("OK — bouton : " .. s.Text) or "Champ OK, bouton NON trouvé"
+end)
+dbg.Size = UDim2.new(1, -20, 0, 22)
+dbg.Position = UDim2.new(0, 10, 0, 292)
+dbg.TextSize = 10
+dbg.TextColor3 = Color3.fromRGB(200, 200, 210)
+
+--=============================================================
+-- SOUMISSION
+--=============================================================
+local lastSubmit, lastSubmitAt = "", 0
+
+submit = function(code)
+	if code == "" then return end
+	if code == lastSubmit and os.clock() - lastSubmitAt < 2 then return end
+	lastSubmit, lastSubmitAt = code, os.clock()
+
+	local box = cachedBox
+	if not box or not box.Parent then
+		box = findBox()
+		if not box then
+			openPanel()
+			task.wait(0.4)
+			box = findBox()
+		end
+	end
+	if not box then statusL.Text = "Champ introuvable" return end
+	cachedBox = box
+
+	box.Text = code
+	pcall(function() firesignal(box.FocusLost, true) end)
+	task.wait(0.05)
+	if box.Text ~= code then box.Text = code end
+
+	local b = submitBtn
+	if not b or not b.Parent then
+		b = findSubmit()
+		submitBtn = b
+	end
+	if b then
+		click(b)
+		statusL.Text = "Envoyé : " .. code
+	else
+		statusL.Text = "Bouton introuvable"
+	end
+end
+
+--=============================================================
+-- CAPTURE
+--=============================================================
+push = function(piece)
+	if not capturing then return end
+	piece = piece:gsub("[%s:]+", "")
+	if piece == "" then return end
+	if CONFIG.uppercase then piece = piece:upper() end
+	if #buffer >= CONFIG.pieces then return end
+
+	if piece == lastPiece and os.clock() - lastPieceAt < CONFIG.dupWin then return end
+	lastPiece, lastPieceAt = piece, os.clock()
+
+	table.insert(buffer, piece)
+	codeL.Text = table.concat(buffer)
+	statusL.Text = ("Capture %d/%d"):format(#buffer, CONFIG.pieces)
+	log("+ " .. piece)
+
+	if not cachedBox or not cachedBox.Parent then
+		cachedBox = findBox()
+		if not cachedBox then
+			openPanel()
+			task.wait(0.3)
+			cachedBox = findBox()
+		end
+	end
+	if cachedBox then
+		pcall(function() cachedBox.Text = table.concat(buffer) end)
+	end
+
+	if #buffer < CONFIG.pieces then return end
+
+	token = token + 1
+	local my = token
+	task.delay(0.02, function()
+		if my ~= token then return end
+		capturing = false
+		submit(table.concat(buffer))
+	end)
+end
+
+onMessage = function(text, fromChat)
+	if not text then return end
+	local raw = clean(text)
+	if raw == "" then return end
+
+	if fromChat and remoteOk then return end
+	if fromChat then
+		local m = raw:match("^[^:]-:%s*(.+)$")
+		if m then raw = clean(m) end
+	end
+	if raw == "" then return end
+
+	local now = os.clock()
+	if raw == lastMsg and now - lastMsgAt < 0.5 then return end
+	lastMsg, lastMsgAt = raw, now
+
+	local low = norm(raw)
+
+	for _, t in ipairs(CONFIG.triggers) do
+		local s = low:find(t, 1, true)
+		if s then
+			local rest = raw:sub(s + #t):gsub("^[:%s]+", "")
+			local suite = capturing and #buffer > 0 and #buffer < CONFIG.pieces
+			if suite then
+				statusL.Text = ("Suite %d/%d"):format(#buffer, CONFIG.pieces)
+			else
+				buffer = {}
+				capturing = true
+				lastPiece, lastPieceAt = "", 0
+				armedAt = now
+				codeL.Text = "—"
+				statusL.Text = "ARMÉ"
+			end
+			if rest ~= "" then
+				for w in rest:gmatch("[^%s]+") do
+					push(w)
+					if #buffer >= CONFIG.pieces then break end
+				end
+			end
+			return
+		end
+	end
+
+	if not capturing then return end
+	if #buffer >= CONFIG.pieces then return end
+	if os.clock() - armedAt > CONFIG.armWindow then
+		capturing = false
+		return
+	end
+	if #raw <= CONFIG.maxPieceLen and raw:match("^[%a%d][%w_%-%.]*$") then
+		push(raw)
+	end
+end
+
+--=============================================================
+-- ANNONCES
+--=============================================================
+local hooked = {}
+local function hookAnnounce(r)
+	if hooked[r] then return end
+	hooked[r] = true
+	r.OnClientEvent:Connect(function(...)
+		local n = select("#", ...)
+		if n == 0 then return end
+		local msg = select(1, ...)
+		if type(msg) ~= "string" or msg == "" then
+			msg = nil
+			for i = 1, n do
+				local v = select(i, ...)
+				if type(v) == "string" and v ~= "" then msg = v break end
+			end
+		end
+		if not msg then return end
+		remoteOk = true
+		onMessage(msg, false)
+	end)
+end
+
+for _, d in ipairs(RS:GetDescendants()) do
+	if d:IsA("RemoteEvent") and (d.Name:lower():find("announce", 1, true) or d.Name:lower():find("notif", 1, true)) then
+		hookAnnounce(d)
+	end
+end
+RS.DescendantAdded:Connect(function(d)
+	if d:IsA("RemoteEvent") and (d.Name:lower():find("announce", 1, true) or d.Name:lower():find("notif", 1, true)) then
+		hookAnnounce(d)
+	end
+end)
+
+--=============================================================
+-- FALLBACK LABELS
+--=============================================================
+local watched = {}
+local perLabel = setmetatable({}, { __mode = "k" })
+
+local function onTextChanged(lbl)
+	if ownGui(lbl) or remoteOk then return end
+	local t = clean(lbl.Text)
+	if t == "" then return end
+	local now = os.clock()
+	local rec = perLabel[lbl]
+	if rec and rec.t == t and now - rec.at < 0.6 then return end
+	perLabel[lbl] = { t = t, at = now }
+	onMessage(t, false)
+end
+
+local function watch(o)
+	if watched[o] then return end
+	watched[o] = true
+	o:GetPropertyChangedSignal("Text"):Connect(function() onTextChanged(o) end)
+end
+
+if pg then
+	for _, d in ipairs(pg:GetDescendants()) do
+		if (d:IsA("TextLabel") or d:IsA("TextButton")) and not ownGui(d) then watch(d) end
+	end
+	pg.DescendantAdded:Connect(function(d)
+		if (d:IsA("TextLabel") or d:IsA("TextButton")) and not ownGui(d) then watch(d) end
+	end)
+end
+
+--=============================================================
+-- CHAT
+--=============================================================
+pcall(function()
+	TCS.MessageReceived:Connect(function(m) onMessage(m.Text, true) end)
+end)
+
+task.spawn(function()
+	local ev = RS:WaitForChild("DefaultChatSystemChatEvents", 20)
+	if not ev then return end
+	local omd = ev:WaitForChild("OnMessageDoneFiltering", 20)
+	if not omd then return end
+	omd.OnClientEvent:Connect(function(d)
+		if type(d) == "table" then onMessage(d.Message, true) end
+	end)
+end)
+
+statusL.Text = "Ouvre Codes puis Test"
