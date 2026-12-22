@@ -1,5 +1,5 @@
 --=============================================================
--- STEAL A BRAINROT | CODE SNIPER  (v3 — remote d'annonce ciblé)
+-- STEAL A BRAINROT | CODE SNIPER  (v4)
 -- Delta Executor / Android
 --=============================================================
 
@@ -7,7 +7,9 @@ local Players = game:GetService("Players")
 local UIS     = game:GetService("UserInputService")
 local RS      = game:GetService("ReplicatedStorage")
 local LP      = Players.LocalPlayer
-local pg      = LP:FindFirstChild("PlayerGui")
+
+local pg = LP:FindFirstChild("PlayerGui")
+if not pg then pg = LP:WaitForChild("PlayerGui", 25) end
 
 local HASH = "a0216c9b9b62ed06a8d44b42bbc04f3dff24d13c0f87e3a32d3a907d5858f52c"
 
@@ -16,6 +18,8 @@ local CONFIG = {
 	pieces    = 3,
 	armWindow = 90,
 	maxLen    = 24,
+	dupMsg    = 2.5,
+	dupPiece  = 3,
 }
 
 local capturing, buffer = false, {}
@@ -44,16 +48,20 @@ local function ownGui(i)
 end
 
 local function allGui(fn)
-	if not pg then return end
+	if not pg then
+		pg = LP:FindFirstChild("PlayerGui")
+		if not pg then return end
+	end
 	for _, d in ipairs(pg:GetDescendants()) do
 		if not ownGui(d) then fn(d) end
 	end
 end
 
 --=============================================================
--- PANNEAU CODES
+-- PANNEAU
 --=============================================================
 local function findPanel()
+	if not pg then return end
 	for _, d in ipairs(pg:GetDescendants()) do
 		if not ownGui(d) and d.Name == "Codes" and d.Visible
 			and d:FindFirstChildWhichIsA("TextBox", true) then
@@ -67,7 +75,7 @@ local function findPanel()
 	end)
 	if not label then return end
 	local p = label.Parent
-	for _ = 1, 6 do
+	for _ = 1, 8 do
 		if not p then return end
 		if p:FindFirstChildWhichIsA("TextBox", true) then return p end
 		p = p.Parent
@@ -76,7 +84,10 @@ end
 
 local function findBox()
 	local panel = findPanel()
-	if panel then return panel:FindFirstChildWhichIsA("TextBox", true) end
+	if panel then
+		local b = panel:FindFirstChildWhichIsA("TextBox", true)
+		if b then return b end
+	end
 	local b
 	allGui(function(d)
 		if b then return end
@@ -91,27 +102,27 @@ local function findSubmit()
 	if not box then return end
 
 	local panel = findPanel()
-	if panel then
-		local byText
-		for _, d in ipairs(panel:GetDescendants()) do
-			if d:IsA("GuiButton") and d.Visible and norm(d.Text):find("submit") then
-				byText = d
-				break
-			end
-		end
-		if byText then return byText end
+	if not panel then return end
 
-		local best, bestY
-		for _, d in ipairs(panel:GetDescendants()) do
-			if d:IsA("GuiButton") and d.Visible then
-				local y = d.AbsolutePosition.Y
-				if y > box.AbsolutePosition.Y and (not bestY or y < bestY) then
-					best, bestY = d, y
-				end
+	local byText
+	for _, d in ipairs(panel:GetDescendants()) do
+		if d:IsA("GuiButton") and d.Visible and norm(d.Text):find("submit") then
+			byText = d
+			break
+		end
+	end
+	if byText then return byText end
+
+	local best, bestY
+	for _, d in ipairs(panel:GetDescendants()) do
+		if d:IsA("GuiButton") and d.Visible then
+			local y = d.AbsolutePosition.Y
+			if y > box.AbsolutePosition.Y and (not bestY or y < bestY) then
+				best, bestY = d, y
 			end
 		end
-		if best then return best end
 	end
+	return best
 end
 
 local function openPanel()
@@ -255,12 +266,14 @@ end
 mk("Test", 0, Color3.fromRGB(45, 90, 150), function()
 	buffer = {}
 	capturing = false
+	lastMsg, lastMsgAt = "", 0
+	lastPiece, lastPieceAt = "", 0
 	codeL.Text = "—"
 	logL.Text = ""
 	onMessage("USE CODE :")
-	task.wait(0.3) onMessage("DRAG")
-	task.wait(0.3) onMessage("OR")
-	task.wait(0.3) onMessage("HYDRA")
+	task.wait(0.4) onMessage("DRAG")
+	task.wait(0.4) onMessage("OR")
+	task.wait(0.4) onMessage("HYDRA")
 end)
 
 mk("Reset", 0.5, Color3.fromRGB(60, 30, 35), function()
@@ -282,12 +295,13 @@ dbg.Text = "Vérifier panneau + Submit"
 dbg.Parent = f
 Instance.new("UICorner", dbg).CornerRadius = UDim.new(0, 6)
 dbg.Activated:Connect(function()
+	if not pg then statusL.Text = "PlayerGui introuvable" return end
 	local p = findPanel()
-	if not p then statusL.Text = "Panneau Codes NON trouvé" return end
+	if not p then statusL.Text = "Panneau NON trouvé" return end
 	cachedBox = findBox()
 	if not cachedBox then statusL.Text = "Champ NON trouvé" return end
 	submitBtn = findSubmit()
-	statusL.Text = submitBtn and "OK — bouton " .. submitBtn.Text or "Bouton NON trouvé"
+	statusL.Text = submitBtn and ("OK — " .. submitBtn.Text) or "Bouton NON trouvé"
 end)
 
 local copyBtn = Instance.new("TextButton")
@@ -305,16 +319,6 @@ copyBtn.Activated:Connect(function()
 	pcall(function() setclipboard(codeL.Text) end)
 	statusL.Text = "Copié"
 end)
-
-local foot = Instance.new("TextLabel")
-foot.Size = UDim2.new(1, 0, 0, 14)
-foot.Position = UDim2.new(0, 0, 1, -16)
-foot.BackgroundTransparency = 1
-foot.Font = Enum.Font.Gotham
-foot.TextSize = 9
-foot.TextColor3 = Color3.fromRGB(110, 110, 120)
-foot.Text = "By Venice"
-foot.Parent = f
 
 --=============================================================
 -- SOUMISSION
@@ -351,17 +355,6 @@ local function submit(code)
 	if b then
 		click(b)
 		statusL.Text = "Envoyé : " .. code
-		task.delay(1.5, function()
-			local n = pg:FindFirstChild("Notification")
-			if n then
-				for _, d in ipairs(n:GetDescendants()) do
-					if d:IsA("TextLabel") and norm(d.Text):find("invalid", 1, true) then
-						statusL.Text = "Refusé : " .. code
-						return
-					end
-				end
-			end
-		end)
 	else
 		statusL.Text = "Bouton introuvable"
 	end
@@ -376,7 +369,8 @@ local function push(piece)
 	if piece == "" then return end
 	if #buffer >= CONFIG.pieces then return end
 
-	if piece == lastPiece and os.clock() - lastPieceAt < 0.7 then return end
+	-- même mot dans la fenêtre anti-doublon : on ignore
+	if piece == lastPiece and os.clock() - lastPieceAt < CONFIG.dupPiece then return end
 	lastPiece, lastPieceAt = piece, os.clock()
 
 	table.insert(buffer, piece)
@@ -392,7 +386,9 @@ local function push(piece)
 			cachedBox = findBox()
 		end
 	end
-	if cachedBox then pcall(function() cachedBox.Text = table.concat(buffer) end) end
+	if cachedBox then
+		pcall(function() cachedBox.Text = table.concat(buffer) end)
+	end
 
 	if #buffer >= CONFIG.pieces then
 		capturing = false
@@ -405,7 +401,7 @@ function onMessage(text)
 	if raw == "" then return end
 
 	local now = os.clock()
-	if raw == lastMsg and now - lastMsgAt < 0.5 then return end
+	if raw == lastMsg and now - lastMsgAt < CONFIG.dupMsg then return end
 	lastMsg, lastMsgAt = raw, now
 
 	local low = norm(raw)
@@ -438,20 +434,19 @@ function onMessage(text)
 end
 
 --=============================================================
--- SOURCE : REMOTE D'ANNONCE
+-- SOURCE REMOTE
 --=============================================================
 local function hookAnnounce(r)
 	r.OnClientEvent:Connect(function(...)
 		local n = select("#", ...)
 		if n == 0 then return end
-
 		local txt = select(1, ...)
 		local snd = select(3, ...)
 		local place = select(4, ...)
 
-		local signature = type(snd) == "string" and snd:find("Sounds", 1, true) ~= nil
+		local sig = type(snd) == "string" and snd:find("Sounds", 1, true) ~= nil
 		local named = r.Name:lower():find(HASH, 1, true) ~= nil
-		if not (signature or named) then return end
+		if not (sig or named) then return end
 		if type(txt) ~= "string" or txt == "" then return end
 		if place ~= nil and place ~= "Top" then return end
 
@@ -470,7 +465,7 @@ RS.DescendantAdded:Connect(function(d)
 end)
 
 --=============================================================
--- REPLI : LABEL TOPNOTIFICATION
+-- REPLI LABEL
 --=============================================================
 local watched = {}
 local lastSeen = setmetatable({}, { __mode = "k" })
@@ -481,8 +476,7 @@ local function watch(o)
 	o:GetPropertyChangedSignal("Text"):Connect(function()
 		if remoteOk then return end
 		local t = clean(o.Text)
-		if t == "" then return end
-		if lastSeen[o] == t then return end
+		if t == "" or lastSeen[o] == t then return end
 		lastSeen[o] = t
 		onMessage(t)
 	end)
@@ -502,4 +496,16 @@ task.spawn(function()
 	end
 end)
 
-statusL.Text = "Ouvre Codes puis Test"
+task.spawn(function()
+	task.wait(1)
+	local b = findBox()
+	if b then
+		cachedBox = b
+		submitBtn = findSubmit()
+		statusL.Text = "Champ OK — prêt"
+	else
+		statusL.Text = "Ouvre le panneau Codes"
+	end
+end)
+
+statusL.Text = "Chargement..."
