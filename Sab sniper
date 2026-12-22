@@ -1,5 +1,5 @@
 --=============================================================
--- STEAL A BRAINROT | CODE SNIPER  (v4)
+-- STEAL A BRAINROT | CODE SNIPER  (v5 — détection large)
 -- Delta Executor / Android
 --=============================================================
 
@@ -58,12 +58,12 @@ local function allGui(fn)
 end
 
 --=============================================================
--- PANNEAU
+-- DÉTECTION DU CHAMP
 --=============================================================
 local function findPanel()
 	if not pg then return end
 	for _, d in ipairs(pg:GetDescendants()) do
-		if not ownGui(d) and d.Name == "Codes" and d.Visible
+		if not ownGui(d) and d.Visible and d.Name:lower():find("code", 1, true)
 			and d:FindFirstChildWhichIsA("TextBox", true) then
 			return d
 		end
@@ -83,17 +83,30 @@ local function findPanel()
 end
 
 local function findBox()
-	local panel = findPanel()
-	if panel then
-		local b = panel:FindFirstChildWhichIsA("TextBox", true)
-		if b then return b end
-	end
-	local b
+	if not pg then return end
+
+	-- 1. n'importe quel TextBox visible qui n'est pas le nôtre
+	local list = {}
 	allGui(function(d)
-		if b then return end
-		if d:IsA("TextBox") and d.Visible and norm(d.PlaceholderText):find("code here", 1, true) then b = d end
+		if d:IsA("TextBox") and d.Visible and d.AbsoluteSize.Y > 0 then
+			table.insert(list, d)
+		end
 	end)
-	return b
+	if #list == 1 then return list[1] end
+	if #list > 1 then
+		-- le plus petit = un champ de saisie
+		table.sort(list, function(a, b) return a.AbsoluteSize.Y < b.AbsoluteSize.Y end)
+		return list[1]
+	end
+
+	-- 2. TextButton qui affiche "Code Here..."
+	local tb
+	allGui(function(d)
+		if tb then return end
+		if (d:IsA("TextButton") or d:IsA("TextBox")) and d.Visible
+			and norm(d.Text):find("code here", 1, true) then tb = d end
+	end)
+	return tb
 end
 
 local function findSubmit()
@@ -102,27 +115,31 @@ local function findSubmit()
 	if not box then return end
 
 	local panel = findPanel()
-	if not panel then return end
-
-	local byText
-	for _, d in ipairs(panel:GetDescendants()) do
-		if d:IsA("GuiButton") and d.Visible and norm(d.Text):find("submit") then
-			byText = d
-			break
-		end
-	end
-	if byText then return byText end
-
-	local best, bestY
-	for _, d in ipairs(panel:GetDescendants()) do
-		if d:IsA("GuiButton") and d.Visible then
-			local y = d.AbsolutePosition.Y
-			if y > box.AbsolutePosition.Y and (not bestY or y < bestY) then
-				best, bestY = d, y
+	if panel then
+		local byText
+		for _, d in ipairs(panel:GetDescendants()) do
+			if d:IsA("GuiButton") and d.Visible and norm(d.Text):find("submit") then
+				byText = d
+				break
 			end
 		end
+		if byText then return byText end
 	end
-	return best
+
+	-- sous le champ, dans son conteneur
+	local p = box.Parent
+	for _ = 1, 3 do
+		if not p then break end
+		local best, bestY
+		for _, d in ipairs(p:GetDescendants()) do
+			if d:IsA("GuiButton") and d.Visible and norm(d.Text):find("submit") then
+				best = d
+				break
+			end
+		end
+		if best then return best end
+		p = p.Parent
+	end
 end
 
 local function openPanel()
@@ -158,8 +175,8 @@ gui.DisplayOrder = 999
 gui.Parent = parent
 
 local f = Instance.new("Frame")
-f.Size = UDim2.new(0, 240, 0, 268)
-f.Position = UDim2.new(0, 16, 0, 70)
+f.Size = UDim2.new(0, 240, 0, 300)
+f.Position = UDim2.new(0, 10, 0, 60)
 f.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
 f.BorderSizePixel = 0
 f.Active = true
@@ -196,7 +213,7 @@ UIS.InputEnded:Connect(function(i)
 end)
 
 local statusL = Instance.new("TextLabel")
-statusL.Size = UDim2.new(1, -20, 0, 26)
+statusL.Size = UDim2.new(1, -20, 0, 24)
 statusL.Position = UDim2.new(0, 10, 0, 34)
 statusL.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
 statusL.BorderSizePixel = 0
@@ -210,7 +227,7 @@ Instance.new("UICorner", statusL).CornerRadius = UDim.new(0, 6)
 
 local codeL = Instance.new("TextLabel")
 codeL.Size = UDim2.new(1, -20, 0, 24)
-codeL.Position = UDim2.new(0, 10, 0, 66)
+codeL.Position = UDim2.new(0, 10, 0, 64)
 codeL.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
 codeL.BorderSizePixel = 0
 codeL.Font = Enum.Font.Code
@@ -221,12 +238,12 @@ codeL.Parent = f
 Instance.new("UICorner", codeL).CornerRadius = UDim.new(0, 6)
 
 local logL = Instance.new("TextLabel")
-logL.Size = UDim2.new(1, -20, 0, 54)
-logL.Position = UDim2.new(0, 10, 0, 96)
+logL.Size = UDim2.new(1, -20, 0, 76)
+logL.Position = UDim2.new(0, 10, 0, 94)
 logL.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
 logL.BorderSizePixel = 0
 logL.Font = Enum.Font.Code
-logL.TextSize = 9
+logL.TextSize = 8
 logL.TextWrapped = true
 logL.TextXAlignment = Enum.TextXAlignment.Left
 logL.TextYAlignment = Enum.TextYAlignment.Top
@@ -238,13 +255,13 @@ Instance.new("UICorner", logL).CornerRadius = UDim.new(0, 6)
 local lines = {}
 local function log(t)
 	table.insert(lines, t)
-	while #lines > 4 do table.remove(lines, 1) end
+	while #lines > 8 do table.remove(lines, 1) end
 	logL.Text = table.concat(lines, "\n")
 end
 
 local row = Instance.new("Frame")
 row.Size = UDim2.new(1, -20, 0, 28)
-row.Position = UDim2.new(0, 10, 0, 156)
+row.Position = UDim2.new(0, 10, 0, 178)
 row.BackgroundTransparency = 1
 row.Parent = f
 
@@ -271,9 +288,9 @@ mk("Test", 0, Color3.fromRGB(45, 90, 150), function()
 	codeL.Text = "—"
 	logL.Text = ""
 	onMessage("USE CODE :")
-	task.wait(0.4) onMessage("DRAG")
-	task.wait(0.4) onMessage("OR")
-	task.wait(0.4) onMessage("HYDRA")
+	task.wait(0.5) onMessage("DRAG")
+	task.wait(0.5) onMessage("OR")
+	task.wait(0.5) onMessage("HYDRA")
 end)
 
 mk("Reset", 0.5, Color3.fromRGB(60, 30, 35), function()
@@ -283,30 +300,60 @@ mk("Reset", 0.5, Color3.fromRGB(60, 30, 35), function()
 	statusL.Text = "Reset"
 end)
 
+local scanBtn = Instance.new("TextButton")
+scanBtn.Size = UDim2.new(1, -20, 0, 22)
+scanBtn.Position = UDim2.new(0, 10, 0, 212)
+scanBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+scanBtn.BorderSizePixel = 0
+scanBtn.Font = Enum.Font.GothamMedium
+scanBtn.TextSize = 10
+scanBtn.TextColor3 = Color3.fromRGB(220, 220, 230)
+scanBtn.Text = "Scan panneau"
+scanBtn.Parent = f
+Instance.new("UICorner", scanBtn).CornerRadius = UDim.new(0, 6)
+scanBtn.Activated:Connect(function()
+	logL.Text = ""
+	local p = findPanel()
+	if not p then
+		statusL.Text = "Panneau NON trouvé"
+		local n = 0
+		allGui(function(d)
+			if d:IsA("TextBox") then
+				n = n + 1
+				log("TB " .. d:GetFullName())
+			end
+		end)
+		log(n .. " TextBox visibles")
+		return
+	end
+	statusL.Text = "Panneau : " .. p.Name
+	for _, d in ipairs(p:GetDescendants()) do
+		log(d.ClassName .. " " .. d.Name .. (d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") and (" [" .. d.Text .. "]") or ""))
+	end
+end)
+
 local dbg = Instance.new("TextButton")
 dbg.Size = UDim2.new(1, -20, 0, 22)
-dbg.Position = UDim2.new(0, 10, 0, 190)
+dbg.Position = UDim2.new(0, 10, 0, 240)
 dbg.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
 dbg.BorderSizePixel = 0
 dbg.Font = Enum.Font.GothamMedium
 dbg.TextSize = 10
 dbg.TextColor3 = Color3.fromRGB(200, 200, 210)
-dbg.Text = "Vérifier panneau + Submit"
+dbg.Text = "Vérifier champ + Submit"
 dbg.Parent = f
 Instance.new("UICorner", dbg).CornerRadius = UDim.new(0, 6)
 dbg.Activated:Connect(function()
-	if not pg then statusL.Text = "PlayerGui introuvable" return end
-	local p = findPanel()
-	if not p then statusL.Text = "Panneau NON trouvé" return end
 	cachedBox = findBox()
 	if not cachedBox then statusL.Text = "Champ NON trouvé" return end
 	submitBtn = findSubmit()
-	statusL.Text = submitBtn and ("OK — " .. submitBtn.Text) or "Bouton NON trouvé"
+	statusL.Text = submitBtn and ("OK — " .. submitBtn.Text) or "Champ OK, bouton NON trouvé"
+	log("champ = " .. cachedBox.ClassName)
 end)
 
 local copyBtn = Instance.new("TextButton")
 copyBtn.Size = UDim2.new(1, -20, 0, 22)
-copyBtn.Position = UDim2.new(0, 10, 0, 216)
+copyBtn.Position = UDim2.new(0, 10, 0, 268)
 copyBtn.BackgroundColor3 = Color3.fromRGB(35, 110, 65)
 copyBtn.BorderSizePixel = 0
 copyBtn.Font = Enum.Font.GothamMedium
@@ -342,10 +389,14 @@ local function submit(code)
 	if not box then statusL.Text = "Champ introuvable" return end
 	cachedBox = box
 
-	box.Text = code
-	pcall(function() firesignal(box.FocusLost, true) end)
-	task.wait(0.06)
-	if box.Text ~= code then box.Text = code end
+	if box:IsA("TextBox") then
+		box.Text = code
+		pcall(function() firesignal(box.FocusLost, true) end)
+		task.wait(0.06)
+		if box.Text ~= code then box.Text = code end
+	else
+		log("champ non-TextBox : " .. box.ClassName)
+	end
 
 	local b = submitBtn
 	if not b or not b.Parent then
@@ -369,7 +420,6 @@ local function push(piece)
 	if piece == "" then return end
 	if #buffer >= CONFIG.pieces then return end
 
-	-- même mot dans la fenêtre anti-doublon : on ignore
 	if piece == lastPiece and os.clock() - lastPieceAt < CONFIG.dupPiece then return end
 	lastPiece, lastPieceAt = piece, os.clock()
 
@@ -386,7 +436,7 @@ local function push(piece)
 			cachedBox = findBox()
 		end
 	end
-	if cachedBox then
+	if cachedBox and cachedBox:IsA("TextBox") then
 		pcall(function() cachedBox.Text = table.concat(buffer) end)
 	end
 
@@ -498,11 +548,11 @@ end)
 
 task.spawn(function()
 	task.wait(1)
-	local b = findBox()
-	if b then
-		cachedBox = b
+	cachedBox = findBox()
+	if cachedBox then
 		submitBtn = findSubmit()
 		statusL.Text = "Champ OK — prêt"
+		log("champ = " .. cachedBox.ClassName)
 	else
 		statusL.Text = "Ouvre le panneau Codes"
 	end
