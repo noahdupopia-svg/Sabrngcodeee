@@ -1,5 +1,5 @@
 --=============================================================
--- STEAL A BRAINROT | CODE SNIPER  (v5 — détection large)
+-- STEAL A BRAINROT | CODE SNIPER  (v6 — chemin exact)
 -- Delta Executor / Android
 --=============================================================
 
@@ -58,55 +58,40 @@ local function allGui(fn)
 end
 
 --=============================================================
--- DÉTECTION DU CHAMP
+-- CHAMP + BOUTON (chemin exact)
 --=============================================================
-local function findPanel()
-	if not pg then return end
-	for _, d in ipairs(pg:GetDescendants()) do
-		if not ownGui(d) and d.Visible and d.Name:lower():find("code", 1, true)
-			and d:FindFirstChildWhichIsA("TextBox", true) then
-			return d
-		end
-	end
-	local label
-	allGui(function(d)
-		if label then return end
-		if d:IsA("TextLabel") and norm(d.Text):find("redeem any", 1, true) then label = d end
-	end)
-	if not label then return end
-	local p = label.Parent
-	for _ = 1, 8 do
-		if not p then return end
-		if p:FindFirstChildWhichIsA("TextBox", true) then return p end
-		p = p.Parent
-	end
-end
-
 local function findBox()
 	if not pg then return end
 
-	-- 1. n'importe quel TextBox visible qui n'est pas le nôtre
-	local list = {}
-	allGui(function(d)
-		if d:IsA("TextBox") and d.Visible and d.AbsoluteSize.Y > 0 then
-			table.insert(list, d)
+	-- 1. chemin exact du panneau Codes
+	local screen = pg:FindFirstChild("Codes")
+	if screen then
+		local inner = screen:FindFirstChild("Codes")
+		local cr = inner and inner:FindFirstChild("CodeRedeem")
+		if cr then
+			local b = cr:FindFirstChild("TextBox")
+			if b and b:IsA("TextBox") then return b end
 		end
-	end)
-	if #list == 1 then return list[1] end
-	if #list > 1 then
-		-- le plus petit = un champ de saisie
-		table.sort(list, function(a, b) return a.AbsoluteSize.Y < b.AbsoluteSize.Y end)
-		return list[1]
 	end
 
-	-- 2. TextButton qui affiche "Code Here..."
-	local tb
+	-- 2. n'importe quel CodeRedeem
+	local cr
 	allGui(function(d)
-		if tb then return end
-		if (d:IsA("TextButton") or d:IsA("TextBox")) and d.Visible
-			and norm(d.Text):find("code here", 1, true) then tb = d end
+		if cr then return end
+		if d.Name == "CodeRedeem" then cr = d end
 	end)
-	return tb
+	if cr then
+		local b = cr:FindFirstChildWhichIsA("TextBox", true)
+		if b then return b end
+	end
+
+	-- 3. dernier recours : placeholder
+	local b
+	allGui(function(d)
+		if b then return end
+		if d:IsA("TextBox") and d.Visible and norm(d.PlaceholderText):find("code here", 1, true) then b = d end
+	end)
+	return b
 end
 
 local function findSubmit()
@@ -114,40 +99,47 @@ local function findSubmit()
 	if not box or not box.Parent then box = findBox() end
 	if not box then return end
 
-	local panel = findPanel()
-	if panel then
-		local byText
-		for _, d in ipairs(panel:GetDescendants()) do
-			if d:IsA("GuiButton") and d.Visible and norm(d.Text):find("submit") then
-				byText = d
-				break
-			end
-		end
-		if byText then return byText end
-	end
+	local cr = box.Parent
+	if not cr then return end
 
-	-- sous le champ, dans son conteneur
-	local p = box.Parent
-	for _ = 1, 3 do
-		if not p then break end
-		local best, bestY
-		for _, d in ipairs(p:GetDescendants()) do
-			if d:IsA("GuiButton") and d.Visible and norm(d.Text):find("submit") then
-				best = d
-				break
+	local byName = cr:FindFirstChild("Submit")
+	if byName and byName:IsA("GuiButton") then return byName end
+
+	local byText
+	for _, d in ipairs(cr:GetDescendants()) do
+		if d:IsA("GuiButton") and norm(d.Text):find("submit") then
+			byText = d
+			break
+		end
+	end
+	if byText then return byText end
+
+	local best, bestY
+	for _, d in ipairs(cr:GetChildren()) do
+		if d:IsA("GuiButton") then
+			local y = d.AbsolutePosition.Y
+			if not bestY or y > bestY then
+				best, bestY = d, y
 			end
 		end
-		if best then return best end
-		p = p.Parent
 	end
+	return best
 end
 
 local function openPanel()
 	local btn
 	allGui(function(d)
 		if btn or not d:IsA("GuiButton") then return end
-		if norm(d.Text) == "codes" then btn = d end
+		local anc = d
+		while anc and anc.Name ~= "Codes" do anc = anc.Parent end
+		if norm(d.Text) == "codes" and not anc then btn = d end
 	end)
+	if not btn then
+		allGui(function(d)
+			if btn or not d:IsA("GuiButton") then return end
+			if norm(d.Text) == "codes" then btn = d end
+		end)
+	end
 	if btn then
 		pcall(function() firesignal(btn.Activated) end)
 		pcall(function() firesignal(btn.MouseButton1Click) end)
@@ -175,7 +167,7 @@ gui.DisplayOrder = 999
 gui.Parent = parent
 
 local f = Instance.new("Frame")
-f.Size = UDim2.new(0, 240, 0, 300)
+f.Size = UDim2.new(0, 235, 0, 280)
 f.Position = UDim2.new(0, 10, 0, 60)
 f.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
 f.BorderSizePixel = 0
@@ -238,7 +230,7 @@ codeL.Parent = f
 Instance.new("UICorner", codeL).CornerRadius = UDim.new(0, 6)
 
 local logL = Instance.new("TextLabel")
-logL.Size = UDim2.new(1, -20, 0, 76)
+logL.Size = UDim2.new(1, -20, 0, 60)
 logL.Position = UDim2.new(0, 10, 0, 94)
 logL.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
 logL.BorderSizePixel = 0
@@ -255,13 +247,13 @@ Instance.new("UICorner", logL).CornerRadius = UDim.new(0, 6)
 local lines = {}
 local function log(t)
 	table.insert(lines, t)
-	while #lines > 8 do table.remove(lines, 1) end
+	while #lines > 6 do table.remove(lines, 1) end
 	logL.Text = table.concat(lines, "\n")
 end
 
 local row = Instance.new("Frame")
 row.Size = UDim2.new(1, -20, 0, 28)
-row.Position = UDim2.new(0, 10, 0, 178)
+row.Position = UDim2.new(0, 10, 0, 160)
 row.BackgroundTransparency = 1
 row.Parent = f
 
@@ -300,41 +292,9 @@ mk("Reset", 0.5, Color3.fromRGB(60, 30, 35), function()
 	statusL.Text = "Reset"
 end)
 
-local scanBtn = Instance.new("TextButton")
-scanBtn.Size = UDim2.new(1, -20, 0, 22)
-scanBtn.Position = UDim2.new(0, 10, 0, 212)
-scanBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
-scanBtn.BorderSizePixel = 0
-scanBtn.Font = Enum.Font.GothamMedium
-scanBtn.TextSize = 10
-scanBtn.TextColor3 = Color3.fromRGB(220, 220, 230)
-scanBtn.Text = "Scan panneau"
-scanBtn.Parent = f
-Instance.new("UICorner", scanBtn).CornerRadius = UDim.new(0, 6)
-scanBtn.Activated:Connect(function()
-	logL.Text = ""
-	local p = findPanel()
-	if not p then
-		statusL.Text = "Panneau NON trouvé"
-		local n = 0
-		allGui(function(d)
-			if d:IsA("TextBox") then
-				n = n + 1
-				log("TB " .. d:GetFullName())
-			end
-		end)
-		log(n .. " TextBox visibles")
-		return
-	end
-	statusL.Text = "Panneau : " .. p.Name
-	for _, d in ipairs(p:GetDescendants()) do
-		log(d.ClassName .. " " .. d.Name .. (d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") and (" [" .. d.Text .. "]") or ""))
-	end
-end)
-
 local dbg = Instance.new("TextButton")
 dbg.Size = UDim2.new(1, -20, 0, 22)
-dbg.Position = UDim2.new(0, 10, 0, 240)
+dbg.Position = UDim2.new(0, 10, 0, 194)
 dbg.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
 dbg.BorderSizePixel = 0
 dbg.Font = Enum.Font.GothamMedium
@@ -347,13 +307,13 @@ dbg.Activated:Connect(function()
 	cachedBox = findBox()
 	if not cachedBox then statusL.Text = "Champ NON trouvé" return end
 	submitBtn = findSubmit()
-	statusL.Text = submitBtn and ("OK — " .. submitBtn.Text) or "Champ OK, bouton NON trouvé"
-	log("champ = " .. cachedBox.ClassName)
+	log("champ = " .. cachedBox:GetFullName())
+	statusL.Text = submitBtn and ("OK — " .. submitBtn.Name) or "Champ OK, bouton NON trouvé"
 end)
 
 local copyBtn = Instance.new("TextButton")
 copyBtn.Size = UDim2.new(1, -20, 0, 22)
-copyBtn.Position = UDim2.new(0, 10, 0, 268)
+copyBtn.Position = UDim2.new(0, 10, 0, 222)
 copyBtn.BackgroundColor3 = Color3.fromRGB(35, 110, 65)
 copyBtn.BorderSizePixel = 0
 copyBtn.Font = Enum.Font.GothamMedium
@@ -382,21 +342,17 @@ local function submit(code)
 		box = findBox()
 		if not box then
 			openPanel()
-			task.wait(0.4)
+			task.wait(0.5)
 			box = findBox()
 		end
 	end
 	if not box then statusL.Text = "Champ introuvable" return end
 	cachedBox = box
 
-	if box:IsA("TextBox") then
-		box.Text = code
-		pcall(function() firesignal(box.FocusLost, true) end)
-		task.wait(0.06)
-		if box.Text ~= code then box.Text = code end
-	else
-		log("champ non-TextBox : " .. box.ClassName)
-	end
+	box.Text = code
+	pcall(function() firesignal(box.FocusLost, true) end)
+	task.wait(0.08)
+	if box.Text ~= code then box.Text = code end
 
 	local b = submitBtn
 	if not b or not b.Parent then
@@ -432,11 +388,11 @@ local function push(piece)
 		cachedBox = findBox()
 		if not cachedBox then
 			openPanel()
-			task.wait(0.3)
+			task.wait(0.4)
 			cachedBox = findBox()
 		end
 	end
-	if cachedBox and cachedBox:IsA("TextBox") then
+	if cachedBox then
 		pcall(function() cachedBox.Text = table.concat(buffer) end)
 	end
 
@@ -552,7 +508,7 @@ task.spawn(function()
 	if cachedBox then
 		submitBtn = findSubmit()
 		statusL.Text = "Champ OK — prêt"
-		log("champ = " .. cachedBox.ClassName)
+		log(cachedBox:GetFullName())
 	else
 		statusL.Text = "Ouvre le panneau Codes"
 	end
